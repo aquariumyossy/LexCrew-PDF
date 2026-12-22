@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -957,11 +958,84 @@ def _redact_masks(
         return
     for rect in rects:
         page.add_redact_annot(rect, fill=(0, 0, 0))
+    held = _image_appearance(page)
     page.apply_redactions(
         images=fitz.PDF_REDACT_IMAGE_PIXELS,
         graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
         text=fitz.PDF_REDACT_TEXT_REMOVE,
     )
+    _restore_image_appearance(page, held)
+
+
+_IMAGE_APPEARANCE_KEYS = ("Interpolate", "Decode", "Intent")
+_COMPONENT_COUNTS = {"/DeviceGray": 1, "/DeviceRGB": 3, "/DeviceCMYK": 4}
+
+
+def _image_appearance(page):
+    """載っている画像ごとの書き目の鍵と幅高さ。書き換えで落ちる分を後で戻す。"""
+    document = page.parent
+    found = []
+    for xref in sorted({item[0] for item in page.get_images(full=True)}):
+        size = (document.xref_get_key(xref, "Width")[1], document.xref_get_key(xref, "Height")[1])
+        keys = {}
+        for key in _IMAGE_APPEARANCE_KEYS:
+            kind, value = document.xref_get_key(xref, key)
+            if kind != "null":
+                keys[key] = value
+        if keys:
+            found.append((size, keys))
+    return found
+
+
+def _restore_image_appearance(page, held):
+    """墨消しと白黒の書き換えは画像の鍵を落とす。幅高さが同じ画像へ、消えた鍵だけ戻す。
+
+    /Decode は書き直後の色の数と合わないと色が化ける。合わないものは戻さない。
+    """
+    document = page.parent
+    for xref in sorted({item[0] for item in page.get_images(full=True)}):
+        size = (document.xref_get_key(xref, "Width")[1], document.xref_get_key(xref, "Height")[1])
+        for old_size, keys in held:
+            if old_size != size:
+                continue
+            for key, value in keys.items():
+                if document.xref_get_key(xref, key)[0] != "null":
+                    continue
+                if key == "Decode" and not _decode_fits(document, xref, value):
+                    continue
+                document.xref_set_key(xref, key, value)
+            break
+
+
+def _colorspace_components(document, xref):
+    """画像の色空間の色数。読めなければ None。"""
+    kind, value = document.xref_get_key(xref, "ColorSpace")
+    while kind == "xref":
+        value = document.xref_object(int(value.split()[0]), compressed=True)
+        kind = "array" if value.strip().startswith("[") else "name"
+    if kind not in ("array", "name"):
+        return None
+    text = value.strip()
+    head = text[1:].split(None, 1)[0] if text.startswith("[") else text.split(None, 1)[0]
+    if head in _COMPONENT_COUNTS:
+        return _COMPONENT_COUNTS[head]
+    if head == "/ICCBased":
+        found = re.search(r"(\d+) 0 R", text)
+        if found is None:
+            return None
+        count = document.xref_get_key(int(found.group(1)), "N")
+        return int(count[1]) if count[0] == "int" else None
+    if head in ("/Indexed", "/Separation"):
+        return 1
+    return None
+
+
+def _decode_fits(document, xref, decode):
+    """/Decode の項目数が書き直後の色の数の2倍と合うか。"""
+    components = _colorspace_components(document, xref)
+    if components is None:
+        return False
+    return len(decode.strip("[]").split()) == 2 * components
 
 
 def _shown_source_rect(source_page, clip):
@@ -1084,7 +1158,9 @@ def _place_page(
             )
     if grayscale:
         # 印はこのあと選んだ色で描く。ここでグレーにしても印はグレーにしない。
+        held = _image_appearance(page)
         page.recolor(1)
+        _restore_image_appearance(page, held)
     return page, limit
 
 

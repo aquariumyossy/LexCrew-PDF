@@ -1232,6 +1232,21 @@ def test_grayscale_keeps_the_chosen_blue_stamp(tmp_path):
         document.close()
 
 
+def test_stamp_style_option_rejects_wrong_types(tmp_path):
+    _require_font()
+    source = tmp_path / "a.pdf"
+    _write_pdf(source, width=595, height=842, text="BODY")
+    duck = SimpleNamespace(color=(0.0, 0.0, 1.0), size=11, font="mincho")
+    for bad in ({}, {"color": "#0000ff", "size": 11, "font": "mincho"}, duck):
+        with pytest.raises(ValueError, match="印"):
+            stamp_sources_to_pdf([str(source)], "甲第１号証", style=bad)
+    document = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証"))
+    try:
+        assert len(_red_drawings(document[0])) == 1
+    finally:
+        document.close()
+
+
 def _red_pixel_width(data: bytes) -> int:
     document = fitz.open(stream=data, filetype="jpeg")
     try:

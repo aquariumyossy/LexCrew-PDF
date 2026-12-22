@@ -190,7 +190,7 @@ def require_yu_mincho() -> str:
 
 
 def require_stamp_font(style: StampStyle | None = None, *, placing: bool = False) -> str:
-    chosen = style or DEFAULT_STAMP
+    chosen = _chosen_style(style)
     path = _stamp_font_path(chosen.font)
     if os.path.isfile(path):
         return path
@@ -336,7 +336,19 @@ def _stamp_font(value) -> str:
 
 
 def _chosen_style(style: StampStyle | None) -> StampStyle:
-    return style or DEFAULT_STAMP
+    if style is None:
+        return DEFAULT_STAMP
+    if not isinstance(style, StampStyle):
+        raise ValueError("印の設定が不正です。")
+    return style
+
+
+def _chosen_page_numbers(page_numbers: PageNumberStyle | None) -> PageNumberStyle:
+    if page_numbers is None:
+        return DEFAULT_PAGE_NUMBERS
+    if not isinstance(page_numbers, PageNumberStyle):
+        raise ValueError("頁番号の設定が不正です。")
+    return page_numbers
 
 
 _IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png"}
@@ -635,7 +647,7 @@ def stamp_sources_to_pdf(
     """
     if not source_paths:
         raise ValueError("原本がありません。")
-    numbers = page_numbers if isinstance(page_numbers, PageNumberStyle) else DEFAULT_PAGE_NUMBERS
+    numbers = _chosen_page_numbers(page_numbers)
     chosen = _chosen_style(style)
     font_path = ""
     box_w = 0.0

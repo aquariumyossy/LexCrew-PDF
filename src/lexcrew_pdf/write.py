@@ -7,10 +7,11 @@ from pathlib import Path
 from .layout import OUTPUT_DIR_NAME
 from .plan import OutputJob
 from .stamp import (
-    DEFAULT_PAGE_NUMBERS,
     PageNumberStyle,
     StampFontMissing,
     StampStyle,
+    _chosen_page_numbers,
+    _chosen_style,
     require_stamp_font,
     skew_lookup,
     stamp_sources_to_pdf,
@@ -35,9 +36,10 @@ def write_jobs(
     選んだ印のフォントが無いときは、何も書かず何も消さない。
     印を出さないときは、印のフォントが無くても書く。頁番号を付けるときだけ、そのフォントを要る。
     """
+    _chosen_style(style)
     if stamp_enabled:
         require_stamp_font(style)
-    numbers = page_numbers if isinstance(page_numbers, PageNumberStyle) else DEFAULT_PAGE_NUMBERS
+    numbers = _chosen_page_numbers(page_numbers)
     if numbers.enabled:
         require_stamp_font(StampStyle(numbers.color, numbers.size, numbers.font))
     dest = folder / OUTPUT_DIR_NAME

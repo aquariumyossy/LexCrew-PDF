@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 import os
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -967,8 +966,7 @@ def _redact_masks(
     _restore_image_appearance(page, held)
 
 
-_IMAGE_APPEARANCE_KEYS = ("Interpolate", "Decode", "Intent")
-_COMPONENT_COUNTS = {"/DeviceGray": 1, "/DeviceRGB": 3, "/DeviceCMYK": 4}
+_IMAGE_APPEARANCE_KEYS = ("Interpolate", "Intent")
 
 
 def _direct_object(document, kind, value):
@@ -993,7 +991,7 @@ def _image_size(document, xref):
 
 
 def _image_appearance(page):
-    """載っている画像ごとの幅高さ、書き目の鍵、ととの色空間の文字。鍵の間接参照は中身までたどる。"""
+    """載っている画像ごとの幅高さと書き目の鍵。鍵の間接参照は中身までたどる。"""
     document = page.parent
     found = []
     for xref in sorted({item[0] for item in page.get_images(full=True)}):
@@ -1003,7 +1001,7 @@ def _image_appearance(page):
             text = _direct_object(document, kind, value)
             if text is not None:
                 keys[key] = text
-        found.append((_image_size(document, xref), keys, _colorspace_text(document, xref)))
+        found.append((_image_size(document, xref), keys))
     return found
 
 
@@ -1013,8 +1011,9 @@ def _restore_image_appearance(page, held):
     載せる前のページにその大きさの画像が1枚のときだけ戻す。同じ大きさの画像が
     2枚あるとどの鍵がどれか分からない。推測せず、その大きさはまるごと戻さない。
 
-    /Decode は書き直後の色の数と合わないと色が化ける。INDEXEDの原本は書き換えが
-    色表を画素へ焼き込むため、原本の配列を戻す先が無い。これも戻さない。
+    /Decode は戻さない。測った限り、書き換えは Decode の効き目を画素へ焼き込む
+    ので、元の配列を戻すと二重に化ける。INDEXED の色数付き原本では MuPDF が
+    Decode 自体を焼き込めず効き目が落ちるが、安全な戻し方は無い。
     """
     document = page.parent
     for xref in sorted({item[0] for item in page.get_images(full=True)}):
@@ -1022,54 +1021,10 @@ def _restore_image_appearance(page, held):
         same = [entry for entry in held if entry[0] == size]
         if size is None or len(same) != 1:
             continue
-        _, keys, source_space = same[0]
+        _, keys = same[0]
         for key, value in keys.items():
-            if document.xref_get_key(xref, key)[0] != "null":
-                continue
-            if key == "Decode" and not _decode_fits(document, xref, value, source_space):
-                continue
-            document.xref_set_key(xref, key, value)
-
-
-def _colorspace_text(document, xref):
-    """画像の色空間の文字。間接参照は中身までたどる。"""
-    kind, value = document.xref_get_key(xref, "ColorSpace")
-    return _direct_object(document, kind, value) or ""
-
-
-def _colorspace_head(text):
-    """色空間の先頭の語。配列も名も同じ形で見る。"""
-    text = text.strip()
-    if not text:
-        return ""
-    return text[1:].split(None, 1)[0] if text.startswith("[") else text.split(None, 1)[0]
-
-
-def _colorspace_components(document, xref):
-    """画像の色空間の色数。読めなければ None。"""
-    text = _colorspace_text(document, xref)
-    head = _colorspace_head(text)
-    if head in _COMPONENT_COUNTS:
-        return _COMPONENT_COUNTS[head]
-    if head == "/ICCBased":
-        found = re.search(r"(\d+) 0 R", text)
-        if found is None:
-            return None
-        count = document.xref_get_key(int(found.group(1)), "N")
-        return int(count[1]) if count[0] == "int" else None
-    if head in ("/Indexed", "/Separation"):
-        return 1
-    return None
-
-
-def _decode_fits(document, xref, decode, source_space):
-    """/Decode の項目数が書き直後の色の数の2倍と合うか。INDEXEDの原本は常に合わさない。"""
-    if _colorspace_head(source_space) == "/Indexed":
-        return False
-    components = _colorspace_components(document, xref)
-    if components is None:
-        return False
-    return len(decode.strip("[]").split()) == 2 * components
+            if document.xref_get_key(xref, key)[0] == "null":
+                document.xref_set_key(xref, key, value)
 
 
 def _shown_source_rect(source_page, clip):

@@ -687,7 +687,8 @@ def stamp_sources_to_pdf(
         if numbers.enabled:
             _draw_page_numbers(output, numbers, runs)
         _clear_output_metadata(output)
-        return output.tobytes(garbage=4)
+        output.subset_fonts()
+        return output.tobytes(garbage=4, deflate=True)
     finally:
         output.close()
 

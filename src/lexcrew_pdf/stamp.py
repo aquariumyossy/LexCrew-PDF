@@ -688,7 +688,8 @@ def stamp_sources_to_pdf(
             _draw_page_numbers(output, numbers, runs)
         _clear_output_metadata(output)
         output.subset_fonts()
-        return output.tobytes(garbage=4, deflate=True)
+        # 墨消しは inline 画像の画素を 16 進の文字列へ書き直す。書く前にそれを画素へ戻して圧縮させる。
+        return output.tobytes(garbage=4, deflate=True, clean=True)
     finally:
         output.close()
 

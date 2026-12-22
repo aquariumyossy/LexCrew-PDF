@@ -1283,3 +1283,80 @@ def test_numbered_stamp_keeps_the_sample_box_and_a_long_plain_label_grows(tmp_pa
     sample_jpeg = render_stamped_page_jpeg([str(source)], long_label, 0, zoom=1, fit_stamp=False)
     grown_jpeg = render_stamped_page_jpeg([str(source)], long_label, 0, zoom=1, fit_stamp=True)
     assert _red_pixel_width(grown_jpeg) > _red_pixel_width(sample_jpeg)
+
+
+def _write_keyed_scan(path, *, colorspace="rgb"):
+    """載せた画像に /Interpolate true と /Decode と /Intent を付けた原本。走査画像の写りの設定。"""
+    document = fitz.open()
+    page = document.new_page(width=400, height=500)
+    if colorspace == "gray":
+        pixmap = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 100, 125), 0)
+        for step in range(4):
+            pixmap.set_rect(fitz.IRect(step * 25, 0, step * 25 + 25, 125), (40 + step * 60,))
+        decode = "[0.2 0.8]"
+    else:
+        pixmap = fitz.Pixmap(fitz.csRGB, fitz.IRect(0, 0, 100, 125), 0)
+        for step in range(4):
+            tone = 40 + step * 60
+            pixmap.set_rect(fitz.IRect(step * 25, 0, step * 25 + 25, 125), (tone, 255 - tone, 128))
+        decode = "[0 1 0 1 0 1]"
+    page.insert_image(page.rect, pixmap=pixmap)
+    xref = page.get_images(full=True)[0][0]
+    document.xref_set_key(xref, "Interpolate", "true")
+    document.xref_set_key(xref, "Decode", decode)
+    document.xref_set_key(xref, "Intent", "/Perceptual")
+    document.save(path)
+    document.close()
+
+
+def _page_image_xrefs(document):
+    return sorted({item[0] for page in document for item in page.get_images(full=True)})
+
+
+def _decode_entries(document, xref):
+    kind, value = document.xref_get_key(xref, "Decode")
+    assert kind == "array"
+    return [float(item) for item in value.strip("[]").split()]
+
+
+def test_masking_keeps_the_scanned_image_appearance_keys(tmp_path):
+    _require_font()
+    source = tmp_path / "scan.pdf"
+    _write_keyed_scan(source)
+    mask = SimpleNamespace(source=0, page=0, x=40, y=50, w=120, h=90)
+    document = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", masks=(mask,)))
+    try:
+        assert len(_page_image_xrefs(document)) == 1
+        xref = _page_image_xrefs(document)[0]
+        assert document.xref_get_key(xref, "Interpolate")[1] == "true"
+        assert _decode_entries(document, xref) == [0, 1, 0, 1, 0, 1]
+        assert document.xref_get_key(xref, "Intent")[1] == "/Perceptual"
+    finally:
+        document.close()
+
+
+def test_grayscale_keeps_interpolation_and_skips_a_decode_that_no_longer_fits(tmp_path):
+    _require_font()
+    source = tmp_path / "scan.pdf"
+    _write_keyed_scan(source)
+    document = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", grayscale=True))
+    try:
+        xref = _page_image_xrefs(document)[0]
+        assert document.xref_get_key(xref, "Interpolate")[1] == "true"
+        assert document.xref_get_key(xref, "Intent")[1] == "/Perceptual"
+        assert document.xref_get_key(xref, "Decode")[0] == "null"
+    finally:
+        document.close()
+
+
+def test_grayscale_keeps_a_decode_that_still_fits_the_rewritten_image(tmp_path):
+    _require_font()
+    source = tmp_path / "gray-scan.pdf"
+    _write_keyed_scan(source, colorspace="gray")
+    document = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", grayscale=True))
+    try:
+        xref = _page_image_xrefs(document)[0]
+        assert document.xref_get_key(xref, "Interpolate")[1] == "true"
+        assert _decode_entries(document, xref) == [0.2, 0.8]
+    finally:
+        document.close()

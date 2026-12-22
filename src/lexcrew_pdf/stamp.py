@@ -1011,9 +1011,9 @@ def _restore_image_appearance(page, held):
     載せる前のページにその大きさの画像が1枚のときだけ戻す。同じ大きさの画像が
     2枚あるとどの鍵がどれか分からない。推測せず、その大きさはまるごと戻さない。
 
-    /Decode は戻さない。測った限り、書き換えは Decode の効き目を画素へ焼き込む
-    ので、元の配列を戻すと二重に化ける。INDEXED の色数付き原本では MuPDF が
-    Decode 自体を焼き込めず効き目が落ちるが、安全な戻し方は無い。
+    /Decode は戻さない。測った全形状 (DeviceGray、DeviceRGB、16bit gray、
+    INDEXED の1bit・8bit色表で direct・indirect 参照) で、書き換えは Decode の
+    効き目を画素へ焼き込んでいた。元のアレイを戻すと二重に化ける。
     """
     document = page.parent
     for xref in sorted({item[0] for item in page.get_images(full=True)}):

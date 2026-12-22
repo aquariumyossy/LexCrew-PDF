@@ -1313,53 +1313,97 @@ def _page_image_xrefs(document):
     return sorted({item[0] for page in document for item in page.get_images(full=True)})
 
 
-def _decode_entries(document, xref):
-    kind, value = document.xref_get_key(xref, "Decode")
-    assert kind == "array"
-    return [float(item) for item in value.strip("[]").split()]
+def _mask_box_on_output(source, mask):
+    """墨消し帯が出力ページで占める箱。少し広めにして画素比較から除く。"""
+    opened = fitz.open(source)
+    try:
+        x, y, w, h = output_mask_from_source(opened[0], 0, 0, mask.x, mask.y, mask.w, mask.h)
+    finally:
+        opened.close()
+    return fitz.Rect(x - 8, y - 8, x + w + 8, y + h + 8)
 
 
-def test_masking_keeps_the_scanned_image_appearance_keys(tmp_path):
+def _big_diff_outside(page_a, page_b, skip):
+    """帯の外で2以上ずれた画素を (y, x, a, b) 列挙。Decode二重適用のような化け目の物差し。"""
+    first = page_a.get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
+    second = page_b.get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
+    if (first.width, first.height) != (second.width, second.height):
+        return [(-1, -1, (), ())]
+    width, step, height = first.width, first.n, first.height
+    top, bottom = (0, 0) if skip is None else (int(skip.y0), int(skip.y1))
+    found = []
+    a, b = first.samples, second.samples
+    for y in range(height):
+        if top <= y < bottom:
+            continue
+        row = y * width * step
+        if a[row : row + width * step] == b[row : row + width * step]:
+            continue
+        for x in range(width):
+            i = row + x * step
+            if any(abs(p - q) > 2 for p, q in zip(a[i : i + step], b[i : i + step])):
+                found.append((y, x, tuple(a[i : i + step]), tuple(b[i : i + step])))
+    return found
+
+
+def test_masking_bakes_the_decode_and_keeps_interpolate_and_intent(tmp_path):
     _require_font()
     source = tmp_path / "scan.pdf"
     _write_keyed_scan(source)
     mask = SimpleNamespace(source=0, page=0, x=40, y=50, w=120, h=90)
-    document = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", masks=(mask,)))
+    stamped = _open_stamped(
+        stamp_sources_to_pdf([str(source)], "甲第１号証", masks=(mask,), draw_stamp=False)
+    )
+    faithful = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", draw_stamp=False))
     try:
-        assert len(_page_image_xrefs(document)) == 1
-        xref = _page_image_xrefs(document)[0]
-        assert document.xref_get_key(xref, "Interpolate")[1] == "true"
-        assert _decode_entries(document, xref) == [0, 1, 0, 1, 0, 1]
-        assert document.xref_get_key(xref, "Intent")[1] == "/Perceptual"
+        assert len(_page_image_xrefs(stamped)) == 1
+        xref = _page_image_xrefs(stamped)[0]
+        assert stamped.xref_get_key(xref, "Interpolate")[1] == "true"
+        assert stamped.xref_get_key(xref, "Intent")[1] == "/Perceptual"
+        assert stamped.xref_get_key(xref, "Decode")[0] == "null"
+        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
     finally:
-        document.close()
+        stamped.close()
+        faithful.close()
 
 
-def test_grayscale_keeps_interpolation_and_skips_a_decode_that_no_longer_fits(tmp_path):
-    _require_font()
-    source = tmp_path / "scan.pdf"
-    _write_keyed_scan(source)
-    document = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", grayscale=True))
-    try:
-        xref = _page_image_xrefs(document)[0]
-        assert document.xref_get_key(xref, "Interpolate")[1] == "true"
-        assert document.xref_get_key(xref, "Intent")[1] == "/Perceptual"
-        assert document.xref_get_key(xref, "Decode")[0] == "null"
-    finally:
-        document.close()
-
-
-def test_grayscale_keeps_a_decode_that_still_fits_the_rewritten_image(tmp_path):
+def test_grayscale_bakes_the_decode_and_keeps_the_other_appearance_keys(tmp_path):
     _require_font()
     source = tmp_path / "gray-scan.pdf"
     _write_keyed_scan(source, colorspace="gray")
-    document = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", grayscale=True))
+    stamped = _open_stamped(
+        stamp_sources_to_pdf([str(source)], "甲第１号証", grayscale=True, draw_stamp=False)
+    )
+    faithful = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", draw_stamp=False))
     try:
-        xref = _page_image_xrefs(document)[0]
-        assert document.xref_get_key(xref, "Interpolate")[1] == "true"
-        assert _decode_entries(document, xref) == [0.2, 0.8]
+        xref = _page_image_xrefs(stamped)[0]
+        assert stamped.xref_get_key(xref, "Interpolate")[1] == "true"
+        assert stamped.xref_get_key(xref, "Intent")[1] == "/Perceptual"
+        assert stamped.xref_get_key(xref, "Decode")[0] == "null"
+        assert _big_diff_outside(stamped[0], faithful[0], None) == []
     finally:
-        document.close()
+        stamped.close()
+        faithful.close()
+
+
+def test_grayscale_then_masking_does_not_apply_the_decode_twice(tmp_path):
+    _require_font()
+    source = tmp_path / "gray-scan.pdf"
+    _write_keyed_scan(source, colorspace="gray")
+    mask = SimpleNamespace(source=0, page=0, x=40, y=50, w=120, h=90)
+    stamped = _open_stamped(
+        stamp_sources_to_pdf(
+            [str(source)], "甲第１号証", grayscale=True, masks=(mask,), draw_stamp=False
+        )
+    )
+    faithful = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", draw_stamp=False))
+    try:
+        xref = _page_image_xrefs(stamped)[0]
+        assert stamped.xref_get_key(xref, "Decode")[0] == "null"
+        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
+    finally:
+        stamped.close()
+        faithful.close()
 
 
 def _write_two_image_scan(path, *, second_keyed):
@@ -1444,7 +1488,7 @@ def test_masking_keeps_interpolate_when_the_image_size_is_indirect(tmp_path):
         document.close()
 
 
-def test_masking_keeps_an_indirect_decode_array(tmp_path):
+def test_masking_does_not_restore_an_indirect_decode_array(tmp_path):
     _require_font()
     source = tmp_path / "scan.pdf"
     document = fitz.open()
@@ -1466,7 +1510,7 @@ def test_masking_keeps_an_indirect_decode_array(tmp_path):
     try:
         x = _page_image_xrefs(document)[0]
         assert document.xref_get_key(x, "Interpolate")[1] == "true"
-        assert _decode_entries(document, x) == [0, 1, 0, 1, 0, 1]
+        assert document.xref_get_key(x, "Decode")[0] == "null"
     finally:
         document.close()
 
@@ -1497,7 +1541,68 @@ def _write_indexed_scan(path, decode):
     document.close()
 
 
-def test_masking_skips_an_indexed_decode_because_no_expansion_fits(tmp_path):
+def _write_indexed_bit_scan(path, *, direct_base):
+    """1ビットのINDEXED画像。半面が画素0、半面が画素1。/Decode [1 0] で反転させる。"""
+    document = fitz.open()
+    page = document.new_page(width=200, height=200)
+    pixmap = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 20, 20), 0)
+    pixmap.set_rect(fitz.IRect(0, 0, 10, 20), (0,))
+    pixmap.set_rect(fitz.IRect(10, 0, 20, 20), (1,))
+    page.insert_image(page.rect, pixmap=pixmap)
+    xref = page.get_images(full=True)[0][0]
+    lookup = document.get_new_xref()
+    document.update_object(lookup, "<</Length 2>>")
+    document.update_stream(lookup, bytes((0, 255)))
+    colorspace = document.get_new_xref()
+    if direct_base:
+        document.update_object(colorspace, f"[/Indexed /DeviceGray 1 {lookup} 0 R]")
+    else:
+        base = document.get_new_xref()
+        document.update_object(base, "/DeviceGray")
+        document.update_object(colorspace, f"[/Indexed {base} 0 R 1 {lookup} 0 R]")
+    document.xref_set_key(xref, "ColorSpace", f"{colorspace} 0 R")
+    document.xref_set_key(xref, "Decode", "[1 0]")
+    document.save(path)
+    document.close()
+
+
+def test_masking_keeps_a_direct_indexed_inversion_baked_once(tmp_path):
+    _require_font()
+    source = tmp_path / "indexed.pdf"
+    _write_indexed_bit_scan(source, direct_base=True)
+    mask = SimpleNamespace(source=0, page=0, x=0, y=0, w=60, h=40)
+    stamped = _open_stamped(
+        stamp_sources_to_pdf([str(source)], "甲第１号証", masks=(mask,), draw_stamp=False)
+    )
+    faithful = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", draw_stamp=False))
+    try:
+        xref = _page_image_xrefs(stamped)[0]
+        assert stamped.xref_get_key(xref, "Decode")[0] == "null"
+        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
+    finally:
+        stamped.close()
+        faithful.close()
+
+
+def test_masking_keeps_an_indirect_indexed_inversion_baked_once(tmp_path):
+    _require_font()
+    source = tmp_path / "indexed.pdf"
+    _write_indexed_bit_scan(source, direct_base=False)
+    mask = SimpleNamespace(source=0, page=0, x=0, y=0, w=60, h=40)
+    stamped = _open_stamped(
+        stamp_sources_to_pdf([str(source)], "甲第１号証", masks=(mask,), draw_stamp=False)
+    )
+    faithful = _open_stamped(stamp_sources_to_pdf([str(source)], "甲第１号証", draw_stamp=False))
+    try:
+        xref = _page_image_xrefs(stamped)[0]
+        assert stamped.xref_get_key(xref, "Decode")[0] == "null"
+        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
+    finally:
+        stamped.close()
+        faithful.close()
+
+
+def test_masking_leaves_no_decode_on_a_palete_indexed_source(tmp_path):
     _require_font()
     source = tmp_path / "indexed.pdf"
     _write_indexed_scan(source, "[1 0]")

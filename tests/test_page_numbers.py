@@ -271,6 +271,28 @@ def test_page_number_place_size_and_color(tmp_path, monkeypatch):
     assert raw["pageNumbers"]["pattern"] == "n"
 
 
+def test_page_numbers_option_rejects_wrong_types(tmp_path, monkeypatch):
+    _use_stamp_font(monkeypatch)
+    path = tmp_path / "two.pdf"
+    _pdf(path, ("A", "B"))
+    wrong = {
+        "enabled": True,
+        "color": (0.0, 0.0, 1.0),
+        "size": 16,
+        "font": "mincho",
+        "place": "left",
+        "pattern": "n/N",
+    }
+    for bad in (wrong, True, 5, "on"):
+        with pytest.raises(ValueError, match="頁番号"):
+            stamp_sources_to_pdf([str(path)], "甲第１号証", page_numbers=bad)
+    plain = fitz.open(stream=stamp_sources_to_pdf([str(path)], "甲第１号証"), filetype="pdf")
+    try:
+        assert "1 / 2" not in _plain(plain[0].get_text())
+    finally:
+        plain.close()
+
+
 def test_page_label_counts_each_branch():
     assert page_label([2], 0, 0) == (1, 2)
     assert page_label([2], 0, 1) == (2, 2)

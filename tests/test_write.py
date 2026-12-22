@@ -1,4 +1,5 @@
 """出力フォルダへの書き出し。"""
+import hashlib
 import os
 
 import fitz
@@ -56,6 +57,80 @@ def test_two_jobs_are_written_and_recorded(tmp_path):
     assert (dest / "甲001：契約.pdf").is_file()
     assert (dest / "甲002：契約.pdf").is_file()
     assert set(result["keep"]) == {"甲001：契約.pdf", "甲002：契約.pdf"}
+
+
+def test_wrong_typed_style_and_page_numbers_raise_before_writing(tmp_path):
+    _require_font()
+    numbers_dict = {
+        "enabled": True,
+        "color": (0.0, 0.0, 1.0),
+        "size": 16,
+        "font": "mincho",
+        "place": "left",
+        "pattern": "n/N",
+    }
+    job = _job(tmp_path, "a.pdf", "甲第１号証", "甲001：契約.pdf", "ONE")
+    dest = tmp_path / "LexCrew-PDF-Downloads"
+
+    write_jobs(tmp_path, (job,), last_written=())
+    previous = dest / job.filename
+    assert previous.is_file()
+    stale = dest / "甲009：古い.pdf"
+    stale.write_bytes(b"stale")
+    previous_bytes = previous.read_bytes()
+    stale_bytes = stale.read_bytes()
+    last_written = (previous.name, stale.name)
+
+    with pytest.raises(ValueError, match="頁番号"):
+        write_jobs(tmp_path, (job,), last_written=last_written, page_numbers=numbers_dict)
+    with pytest.raises(ValueError, match="頁番号"):
+        write_jobs(tmp_path, (job,), last_written=last_written, page_numbers=True)
+    with pytest.raises(ValueError, match="印"):
+        write_jobs(tmp_path, (job,), last_written=last_written, style={})
+    with pytest.raises(ValueError, match="印"):
+        write_jobs(
+            tmp_path, (job,), last_written=last_written,
+            style={"color": "#0000ff", "size": 11, "font": "mincho"},
+        )
+    assert previous.read_bytes() == previous_bytes
+    assert stale.read_bytes() == stale_bytes
+
+
+def test_wrong_typed_style_raises_when_stamp_is_off(tmp_path):
+    job = _job(tmp_path, "a.pdf", "甲第１号証", "甲001：契約.pdf", "ONE")
+    dest = tmp_path / "LexCrew-PDF-Downloads"
+    dest.mkdir()
+    previous = dest / job.filename
+    stale = dest / "甲009：古い.pdf"
+    previous.write_bytes(b"previous")
+    stale.write_bytes(b"stale")
+    previous_bytes = previous.read_bytes()
+    stale_bytes = stale.read_bytes()
+    last_written = (previous.name, stale.name)
+
+    with pytest.raises(ValueError, match="印"):
+        write_jobs(
+            tmp_path, (job,), last_written=last_written, style={}, stamp_enabled=False,
+        )
+
+    assert previous.read_bytes() == previous_bytes
+    assert stale.read_bytes() == stale_bytes
+
+
+def test_wrong_typed_style_with_no_jobs_preserves_previous_output(tmp_path):
+    dest = tmp_path / "LexCrew-PDF-Downloads"
+    dest.mkdir()
+    previous = dest / "甲001：契約.pdf"
+    previous.write_bytes(b"previous")
+    before = hashlib.sha256(previous.read_bytes()).hexdigest()
+
+    with pytest.raises(ValueError, match="印"):
+        write_jobs(
+            tmp_path, (), last_written=(previous.name,), style={}, stamp_enabled=False,
+        )
+
+    assert previous.is_file()
+    assert hashlib.sha256(previous.read_bytes()).hexdigest() == before
 
 
 def test_one_corrupt_file_does_not_stop_the_other(tmp_path):

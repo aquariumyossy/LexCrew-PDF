@@ -971,11 +971,74 @@ def _redact_masks(
         return
     for rect in rects:
         page.add_redact_annot(rect, fill=(0, 0, 0))
+    held = _image_appearance(page)
     page.apply_redactions(
         images=fitz.PDF_REDACT_IMAGE_PIXELS,
         graphics=fitz.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED,
         text=fitz.PDF_REDACT_TEXT_REMOVE,
     )
+    _restore_image_appearance(page, held)
+
+
+_IMAGE_APPEARANCE_KEYS = ("Interpolate", "Intent")
+
+
+def _direct_object(document, kind, value):
+    """間接参照は中身までたどって直書きの文字列にする。無しは None。"""
+    while kind == "xref":
+        value = document.xref_object(int(value.split()[0]), compressed=True)
+        kind = "object"
+    return None if kind == "null" else value
+
+
+def _image_size(document, xref):
+    """画像の幅高さ。間接参照でも整数にそろえる。読めなければ None。"""
+    sides = []
+    for key in ("Width", "Height"):
+        kind, value = document.xref_get_key(xref, key)
+        text = _direct_object(document, kind, value)
+        try:
+            sides.append(int(text.strip()))
+        except (AttributeError, ValueError):
+            return None
+    return (sides[0], sides[1])
+
+
+def _image_appearance(page):
+    """載っている画像ごとの幅高さと書き目の鍵。鍵の間接参照は中身までたどる。"""
+    document = page.parent
+    found = []
+    for xref in sorted({item[0] for item in page.get_images(full=True)}):
+        keys = {}
+        for key in _IMAGE_APPEARANCE_KEYS:
+            kind, value = document.xref_get_key(xref, key)
+            text = _direct_object(document, kind, value)
+            if text is not None:
+                keys[key] = text
+        found.append((_image_size(document, xref), keys))
+    return found
+
+
+def _restore_image_appearance(page, held):
+    """墨消しと白黒の書き換えは画像の鍵を落とす。消えた鍵だけ戻す。
+
+    載せる前のページにその大きさの画像が1枚のときだけ戻す。同じ大きさの画像が
+    2枚あるとどの鍵がどれか分からない。推測せず、その大きさはまるごと戻さない。
+
+    /Decode は戻さない。測った全形状 (DeviceGray、DeviceRGB、16bit gray、
+    INDEXED の1bit・8bit色表で direct・indirect 参照) で、書き換えは Decode の
+    効き目を画素へ焼き込んでいた。元のアレイを戻すと二重に化ける。
+    """
+    document = page.parent
+    for xref in sorted({item[0] for item in page.get_images(full=True)}):
+        size = _image_size(document, xref)
+        same = [entry for entry in held if entry[0] == size]
+        if size is None or len(same) != 1:
+            continue
+        _, keys = same[0]
+        for key, value in keys.items():
+            if document.xref_get_key(xref, key)[0] == "null":
+                document.xref_set_key(xref, key, value)
 
 
 def _shown_source_rect(source_page, clip):
@@ -1098,7 +1161,9 @@ def _place_page(
             )
     if grayscale:
         # 印はこのあと選んだ色で描く。ここでグレーにしても印はグレーにしない。
+        held = _image_appearance(page)
         page.recolor(1)
+        _restore_image_appearance(page, held)
     return page, limit
 
 

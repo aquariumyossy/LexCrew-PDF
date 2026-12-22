@@ -1314,7 +1314,7 @@ def _page_image_xrefs(document):
 
 
 def _mask_box_on_output(source, mask):
-    """墨消し帯が出力ページで占める箱。少し広めにして画素比較から除く。"""
+    """墨消し帯が出力ページで占める箱。帯端の書き換えじりは実行で6pt以内と測ったので8pt広める。"""
     opened = fitz.open(source)
     try:
         x, y, w, h = output_mask_from_source(opened[0], 0, 0, mask.x, mask.y, mask.w, mask.h)
@@ -1323,27 +1323,47 @@ def _mask_box_on_output(source, mask):
     return fitz.Rect(x - 8, y - 8, x + w + 8, y + h + 8)
 
 
-def _big_diff_outside(page_a, page_b, skip):
-    """帯の外で2以上ずれた画素を (y, x, a, b) 列挙。Decode二重適用のような化け目の物差し。"""
+def _differing_pixels_outside(page_a, page_b, skip):
+    """skip の箱の外でずれた画素を (y, x, a, b) 列挙。Decode二重適用のような化け目の物差し。
+
+    帯の矩形そのものだけ除く。行ごと除くと、帯と同じ行で帯の列の外に広がる
+    化け目を見逃す。band の外側は厳密一致で足りる (書き換えじりは6pt以内)。
+    """
     first = page_a.get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
     second = page_b.get_pixmap(matrix=fitz.Matrix(1, 1), alpha=False)
     if (first.width, first.height) != (second.width, second.height):
         return [(-1, -1, (), ())]
     width, step, height = first.width, first.n, first.height
-    top, bottom = (0, 0) if skip is None else (int(skip.y0), int(skip.y1))
-    found = []
     a, b = first.samples, second.samples
+    found = []
     for y in range(height):
-        if top <= y < bottom:
-            continue
         row = y * width * step
         if a[row : row + width * step] == b[row : row + width * step]:
             continue
         for x in range(width):
+            if skip is not None and skip.x0 <= x < skip.x1 and skip.y0 <= y < skip.y1:
+                continue
             i = row + x * step
-            if any(abs(p - q) > 2 for p, q in zip(a[i : i + step], b[i : i + step])):
+            if a[i : i + step] != b[i : i + step]:
                 found.append((y, x, tuple(a[i : i + step]), tuple(b[i : i + step])))
     return found
+
+
+def test_the_pixel_pin_reports_a_planted_block_beside_the_mask_box():
+    """帯と同じ行で帯の箱のすぐ外に100個近い書き換えを置く。箱の外だから必ず拾う。"""
+    blank = fitz.open()
+    blank.new_page(width=400, height=300)
+    planted = fitz.open()
+    page = planted.new_page(width=400, height=300)
+    box = fitz.Rect(51, 115, 246, 265)
+    page.draw_rect(fitz.Rect(30, box.y0 + 5, 44, box.y0 + 15), color=None, fill=(0, 0, 0), width=0)
+    try:
+        found = _differing_pixels_outside(page, blank[0], box)
+        assert len(found) >= 100
+        assert all(p[1] < box.x0 for p in found)
+    finally:
+        blank.close()
+        planted.close()
 
 
 def test_masking_bakes_the_decode_and_keeps_interpolate_and_intent(tmp_path):
@@ -1361,7 +1381,7 @@ def test_masking_bakes_the_decode_and_keeps_interpolate_and_intent(tmp_path):
         assert stamped.xref_get_key(xref, "Interpolate")[1] == "true"
         assert stamped.xref_get_key(xref, "Intent")[1] == "/Perceptual"
         assert stamped.xref_get_key(xref, "Decode")[0] == "null"
-        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
+        assert _differing_pixels_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
     finally:
         stamped.close()
         faithful.close()
@@ -1380,7 +1400,7 @@ def test_grayscale_bakes_the_decode_and_keeps_the_other_appearance_keys(tmp_path
         assert stamped.xref_get_key(xref, "Interpolate")[1] == "true"
         assert stamped.xref_get_key(xref, "Intent")[1] == "/Perceptual"
         assert stamped.xref_get_key(xref, "Decode")[0] == "null"
-        assert _big_diff_outside(stamped[0], faithful[0], None) == []
+        assert _differing_pixels_outside(stamped[0], faithful[0], None) == []
     finally:
         stamped.close()
         faithful.close()
@@ -1400,7 +1420,7 @@ def test_grayscale_then_masking_does_not_apply_the_decode_twice(tmp_path):
     try:
         xref = _page_image_xrefs(stamped)[0]
         assert stamped.xref_get_key(xref, "Decode")[0] == "null"
-        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
+        assert _differing_pixels_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
     finally:
         stamped.close()
         faithful.close()
@@ -1578,7 +1598,7 @@ def test_masking_keeps_a_direct_indexed_inversion_baked_once(tmp_path):
     try:
         xref = _page_image_xrefs(stamped)[0]
         assert stamped.xref_get_key(xref, "Decode")[0] == "null"
-        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
+        assert _differing_pixels_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
     finally:
         stamped.close()
         faithful.close()
@@ -1596,7 +1616,7 @@ def test_masking_keeps_an_indirect_indexed_inversion_baked_once(tmp_path):
     try:
         xref = _page_image_xrefs(stamped)[0]
         assert stamped.xref_get_key(xref, "Decode")[0] == "null"
-        assert _big_diff_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
+        assert _differing_pixels_outside(stamped[0], faithful[0], _mask_box_on_output(source, mask)) == []
     finally:
         stamped.close()
         faithful.close()
